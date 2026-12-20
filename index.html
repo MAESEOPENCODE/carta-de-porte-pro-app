@@ -5059,7 +5059,7 @@ function viewDatos(){
    '<button class="btn" data-act="go-import">'+icon("upload")+" Importar pedidos CSV</button>"+
    '<button class="btn" data-act="export-docs-csv">'+icon("download")+" Exportar documentos CSV</button>"+
    '<button class="btn" data-act="backup-export">'+icon("download")+" Exportar copia JSON</button>"+
-   '<label class="btn" style="min-height:48px">'+icon("upload")+' Importar copia JSON<input type="file" id="restoreInput" accept="application/json,.json" hidden></label>'+
+   '<label class="btn" style="min-height:48px">'+icon("upload")+' Importar copia JSON<input type="file" id="restoreInput" accept="application/json,.json" hidden></label>'+'<p class="dim small" style="grid-column:1/-1">También acepta la copia JSON de la app antigua (CARTA DE PORTE / CMR Manager Pro): se fusiona sin borrar tus datos actuales y saltando duplicados.</p>'+
    "</div>"+
    '<p class="dim small">'+db.docs.length+" documento(s) · "+db.contacts.length+" contacto(s) · "+
    db.drivers.length+" conductor(es) · "+db.templates.length+" plantilla(s)</p></div>"+
@@ -5407,11 +5407,221 @@ function readLogoFile(file,kind){
   };
   img.src=url;
 }
+/* ---------- importación de copias de la app antigua ----------
+   Formatos: {_app:'CARTA DE PORTE',docs,agenda,plantillas} (v1) y
+   {_app:'CMR Manager Pro',_version:2,docs,agenda,plantillas,decas}.
+   Fusión: no borra nada actual; salta duplicados por id antiguo ya
+   importado o por número+fecha ya presente. Los decas son versiones
+   emitidas de un documento: se fusionan en su documento por número
+   (decaVersions + URL/versión de la última) y solo crean documento
+   nuevo si no hay ninguno con ese número. */
+function legacyIsBackup(p){
+  if(!p||typeof p!=="object"||p.db)return false;
+  if(p._app==="CARTA DE PORTE"||p._app==="CMR Manager Pro")return true;
+  return Array.isArray(p.docs)&&(Array.isArray(p.agenda)||Array.isArray(p.plantillas)||Array.isArray(p.decas))&&!("company" in p);
+}
+function legacyNum(v){
+  var s=String(v==null?"":v).trim().replace(/\s/g,"");
+  if(!s)return 0;
+  if(s.indexOf(",")>=0)s=s.replace(/\./g,"").replace(",",".");
+  var n=parseFloat(s);return isNaN(n)?0:n;
+}
+function legacyStr(v){return v==null?"":String(v).trim();}
+function legacyBlock(block){
+  var lines=String(block||"").split(/\r?\n/).map(function(x){return x.trim();}).filter(Boolean);
+  return {name:lines[0]||"",address:lines.slice(1).join(", ")};
+}
+function legacyDate(v,fallback){
+  var s=legacyStr(v);
+  if(/^\d{4}-\d{2}-\d{2}/.test(s))return s.slice(0,10);
+  var m=s.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})$/);
+  if(m)return m[3]+"-"+String(m[2]).padStart(2,"0")+"-"+String(m[1]).padStart(2,"0");
+  return fallback||"";
+}
+function legacyDoc(o){
+  o=o||{};
+  var type=o.tipoDoc==="cmr"?"cmr":"deca";
+  var d=blankDoc(type);
+  var sender=legacyBlock(o.senderBlock),rcv=legacyBlock(o.rcvBlock),carrier=legacyBlock(o.carrierBlock);
+  d.number=legacyStr(o.docNum);
+  d.docDate=legacyDate(o.docDate,d.docDate);
+  d.reference=legacyStr(o.clientRef);
+  d.issuePlace=legacyStr(o.placeEmission)||d.issuePlace;
+  d.attachedDocs=legacyStr(o.docsAnexos);
+  if(sender.name){d.shipperName=sender.name;d.shipperAddress=sender.address;}
+  d.shipperNif=legacyStr(o.senderNIF)||d.shipperNif;
+  d.consigneeName=rcv.name;d.consigneeAddress=rcv.address;
+  d.origin=legacyStr(o.placeLoading)||d.origin;
+  d.destination=legacyStr(o.placeDelivery);
+  d.loadDate=legacyDate(o.dateTransport,d.docDate);
+  d.deliveryDate=legacyDate(o.dateDelivery,"");
+  if(carrier.name)d.carrierName=carrier.name;
+  d.carrierNif=legacyStr(o.carrierNIF)||d.carrierNif;
+  d.driverName=legacyStr(o.driverName);d.driverDni=legacyStr(o.driverDNI).toUpperCase();
+  d.tractorPlate=legacyStr(o.plateTractor).toUpperCase();
+  d.trailerPlate=legacyStr(o.plateTrailer).toUpperCase();
+  d.instructions=legacyStr(o.senderInstr);
+  d.freightTerms=legacyStr(o.freightTerms);
+  d.codAmount=legacyNum(o.codAmount);
+  d.observations=legacyStr(o.observations);
+  d.freeLine1=legacyStr(o["freeline-1"]);d.freeLine2=legacyStr(o["freeline-2"]);
+  d.palletsLoaded=legacyNum(o.eurosCargados);d.palletsReturned=legacyNum(o.eurosDevueltos);
+  d.grossKg=legacyNum(o.pesoBruto);d.tareKg=legacyNum(o.taraVehiculo);
+  d.articulated=/^(si|sí|true|1)$/i.test(legacyStr(o.conjuntoArticulado))?"si":"no";
+  d.specialAuth=legacyStr(o.authEspecial);d.vehicleChange=legacyStr(o.cambioVehiculo);
+  d.successiveCarriers=(Array.isArray(o.successiveCarriers)?o.successiveCarriers:[])
+    .map(function(s){return [legacyStr(s&&s.name),legacyStr(s&&s.address)].filter(Boolean).join("\n");})
+    .filter(Boolean).join("\n\n");
+  var lines=(Array.isArray(o.goodsLines)?o.goodsLines:[]).map(function(l){
+    l=l||{};var b=blankLine();
+    b.marks=legacyStr(l.marks);b.description=legacyStr(l.desc);
+    b.packages=legacyNum(l.qty);b.packaging=legacyStr(l.packing);
+    b.lot=legacyStr(l.lot||l.lote);b.expiry=legacyDate(l.expiry||l.caducidad,"");
+    b.statNumber=legacyStr(l.stat);b.weightKg=legacyNum(l.weight);b.volumeM3=legacyNum(l.volume);
+    return b;
+  }).filter(function(l){return l.description||l.marks||l.packages||l.weightKg||l.volumeM3;});
+  if(lines.length)d.lines=lines;
+  d.sigSender=safeImg(o.sigSender);d.sigDriver=safeImg(o.sigDriver);d.sigConsignee=safeImg(o.sigRcv);
+  if(o.savedAt&&!isNaN(new Date(o.savedAt))){d.createdAt=o.savedAt;d.updatedAt=o.savedAt;}
+  d.legacyId=o.id!=null?String(o.id):"";
+  d.legacyTemplate=legacyStr(o.templateName);
+  d.history=[{at:new Date().toISOString(),text:"Importado de la app antigua",user:"",role:""}];
+  return normalizeDoc(d);
+}
+function legacyPlan(parsed,cur){
+  cur=cur||db;
+  var plan={docs:[],contacts:[],drivers:[],templates:[],decaMerged:0,decaNew:0,
+    skipDocs:0,skipContacts:0,skipDrivers:0,skipTemplates:0,skipDecas:0,decaUpdates:[]};
+  var seenLegacy={},seenNumDate={},byNumber={};
+  (cur.docs||[]).forEach(function(d){
+    if(d.legacyId)seenLegacy[d.legacyId]=true;
+    if(d.number)seenNumDate[d.number.trim().toUpperCase()+"|"+(d.docDate||"")]=true;
+    if(d.number&&!byNumber[d.number.trim().toUpperCase()])byNumber[d.number.trim().toUpperCase()]=d;
+  });
+  (Array.isArray(parsed.docs)?parsed.docs:[]).forEach(function(o){
+    if(!o||typeof o!=="object"){plan.skipDocs++;return;}
+    var lid=o.id!=null?String(o.id):"";
+    var key=legacyStr(o.docNum).toUpperCase()+"|"+legacyDate(o.docDate,"");
+    /* Duplicado: mismo id antiguo ya importado, o número+fecha ya
+       presente en la app nueva sin ser de esta misma copia (la copia
+       puede traer varios documentos legítimos con igual número y
+       fecha e id distinto: esos se importan todos). */
+    if((lid&&seenLegacy[lid])||(!lid&&legacyStr(o.docNum)&&seenNumDate[key])){plan.skipDocs++;return;}
+    var d=legacyDoc(o);
+    plan.docs.push(d);
+    if(lid)seenLegacy[lid]=true;
+    if(d.number&&!byNumber[d.number.trim().toUpperCase()])byNumber[d.number.trim().toUpperCase()]=d;
+  });
+  /* decas: versiones emitidas; se agrupan por número */
+  var decaGroups={};
+  (Array.isArray(parsed.decas)?parsed.decas:[]).forEach(function(x){
+    if(!x||!legacyStr(x.docNum)){plan.skipDecas++;return;}
+    var k=legacyStr(x.docNum).toUpperCase();
+    (decaGroups[k]=decaGroups[k]||[]).push(x);
+  });
+  Object.keys(decaGroups).forEach(function(k){
+    var versions=decaGroups[k].slice().sort(function(a,b){return (+a.version||0)-(+b.version||0);});
+    var last=versions[versions.length-1];
+    var target=byNumber[k];
+    var isNew=false;
+    if(target&&plan.docs.indexOf(target)<0)target=clone(target); /* no tocar el doc actual hasta confirmar */
+    if(!target){
+      target=blankDoc("deca");target.number=legacyStr(last.docNum);
+      target.docDate=legacyDate(last.fechaCreacion||last.emitido,target.docDate);
+      target.legacyId="deca:"+k;isNew=true;
+    }
+    var existingUrls={};
+    (target.decaVersions||[]).forEach(function(v){if(v&&v.url)existingUrls[v.url]=true;});
+    var added=0;
+    versions.forEach(function(x){
+      if(x.url&&existingUrls[x.url]){plan.skipDecas++;return;}
+      target.decaVersions=target.decaVersions||[];
+      target.decaVersions.push({version:+x.version||1,url:legacyStr(x.url),
+        path:legacyStr(x.fname),savedAt:x.fechaModificacion||x.fechaCreacion||x.emitido||null,
+        legacyUuid:legacyStr(x.uuid)});
+      added++;
+    });
+    if(!added&&!isNew)return;
+    target.decaUrl=legacyStr(last.url)||target.decaUrl;
+    target.decaPath=legacyStr(last.fname)||target.decaPath;
+    target.decaCreatedAt=last.fechaCreacion||target.decaCreatedAt;
+    target.decaModifiedAt=last.fechaModificacion||last.fechaCreacion||target.decaModifiedAt;
+    target.version=Math.max(+target.version||1,+last.version||1);
+    target.issuedAt=target.issuedAt||last.emitido||last.fechaCreacion||null;
+    if(target.status==="draft")target.status="issued";
+    target.updatedAt=new Date().toISOString();
+    if(isNew){plan.docs.push(normalizeDoc(target));byNumber[k]=target;plan.decaNew++;}
+    else{plan.decaMerged++;plan.decaUpdates.push(target);}
+  });
+  var seenContact={},seenDriver={};
+  (cur.contacts||[]).forEach(function(c){seenContact[(c.type||"")+"|"+normName(c.name)]=true;});
+  (cur.drivers||[]).forEach(function(c){seenDriver[normId(c.dni)||normName(c.name)]=true;});
+  (Array.isArray(parsed.agenda)?parsed.agenda:[]).forEach(function(a){
+    if(!a||typeof a!=="object"||!legacyStr(a.name)){plan.skipContacts++;return;}
+    if(a.type==="drv"){
+      var dk=normId(a.dni)||normName(a.name);
+      if(seenDriver[dk]){plan.skipDrivers++;return;}
+      seenDriver[dk]=true;
+      plan.drivers.push({id:uid(),name:legacyStr(a.name),dni:legacyStr(a.dni).toUpperCase(),
+        tractorPlate:legacyStr(a.tractor).toUpperCase(),trailerPlate:legacyStr(a.trailer).toUpperCase(),
+        carrierName:"",phone:"",legacyId:a.id!=null?String(a.id):""});
+    }else{
+      var type=a.type==="car"?"transportista":"cliente";
+      var block=legacyBlock(a.block);
+      var ck=type+"|"+normName(a.name);
+      if(seenContact[ck]){plan.skipContacts++;return;}
+      seenContact[ck]=true;
+      plan.contacts.push({id:uid(),type:type,name:legacyStr(a.name),nif:"",
+        address:block.address,city:"",phone:"",email:"",
+        legacyId:a.id!=null?String(a.id):""});
+    }
+  });
+  var seenTpl={};
+  (cur.templates||[]).forEach(function(t){seenTpl[normName(t.name)]=true;});
+  (Array.isArray(parsed.plantillas)?parsed.plantillas:[]).forEach(function(o){
+    if(!o||typeof o!=="object"){plan.skipTemplates++;return;}
+    var name=legacyStr(o.templateName)||legacyStr(o.templateClient)||"Plantilla importada";
+    if(seenTpl[normName(name)]){plan.skipTemplates++;return;}
+    seenTpl[normName(name)]=true;
+    var snap=legacyDoc(o);
+    snap.number="";snap.status="draft";snap.issuedAt=null;snap.decaUrl="";snap.decaPath="";
+    snap.decaCreatedAt=null;snap.decaModifiedAt=null;snap.decaVersions=[];snap.archive=null;
+    plan.templates.push({id:uid(),name:name,doc:snap,legacyId:o.id!=null?String(o.id):""});
+  });
+  return plan;
+}
+function legacyImport(parsed){
+  var plan=legacyPlan(parsed,db);
+  var total=plan.docs.length+plan.contacts.length+plan.drivers.length+plan.templates.length+plan.decaMerged;
+  if(!total){toast("No hay nada nuevo que importar: todo ya estaba en la app.");return;}
+  var skipped=plan.skipDocs+plan.skipContacts+plan.skipDrivers+plan.skipTemplates+plan.skipDecas;
+  askConfirm("Importar copia de la app antigua",
+    "Se importarán "+plan.docs.length+" documento(s)"+
+    (plan.decaMerged?", "+plan.decaMerged+" DeCA emitido(s) se unirán a su documento":"")+
+    ", "+plan.contacts.length+" contacto(s), "+plan.drivers.length+" conductor(es) y "+
+    plan.templates.length+" plantilla(s). Se saltan "+skipped+" duplicado(s). "+
+    "Tus datos actuales no se borran.",
+    "Importar",false,function(){
+      plan.decaUpdates.forEach(function(u){
+        var ix=(db.docs||[]).map(function(x){return x.id;}).indexOf(u.id);
+        if(ix>=0)db.docs[ix]=u;});
+      db.docs=(db.docs||[]).concat(plan.docs);
+      db.contacts=(db.contacts||[]).concat(plan.contacts);
+      db.drivers=(db.drivers||[]).concat(plan.drivers);
+      db.templates=(db.templates||[]).concat(plan.templates);
+      save(); /* save() detecta cambios y los encola para sincronizar */
+      ui.view="documento";render();
+      toast("Importado: "+plan.docs.length+" documento(s), "+
+        (plan.contacts.length+plan.drivers.length)+" de agenda, "+
+        plan.templates.length+" plantilla(s).");
+    });
+}
 function restoreBackup(file){
   var reader=new FileReader();
   reader.onload=function(){
     try{
       var parsed=JSON.parse(String(reader.result));
+      if(legacyIsBackup(parsed)){legacyImport(parsed);return;}
       var data=parsed&&parsed.db?parsed.db:parsed;
       if(!data||typeof data!=="object"||!("company" in data)||!Array.isArray(data.docs))
         throw new Error("formato");
@@ -5435,7 +5645,7 @@ function restoreBackup(file){
         " documento(s)) por los de la copia ("+data.docs.length+" documento(s)).",
         "Sustituir datos",true,apply);
       else apply();
-    }catch(e){toast("Ese archivo no es una copia válida de Carta de Porte Pro.");}
+    }catch(e){toast("Ese archivo no es una copia válida de Carta de Porte Pro ni de la app antigua.");}
   };
   reader.readAsText(file);
 }
