@@ -4027,11 +4027,65 @@ function pdfDocDefinition(d,onlyCopy,model){
   if(d.lines.length>7){H.grow-=3;qrFit-=24;}
   var extraBlocks=(d.grossKg>0?1:0)+freeCount+(d.lines.length>7?1:0);
   var goodsFont=8-extraBlocks*0.3,clauseFont=6.4-extraBlocks*0.25,sigSpacer=24-extraBlocks*5;
+  /* Ajuste adaptativo (v1.10.3): las alturas H son mínimos; si el
+     contenido real crece (instrucciones largas de documentos
+     importados, direcciones que envuelven, descripciones largas),
+     la copia desbordaba a una 2ª página casi vacía. Estimamos las
+     líneas extra y las recuperamos de las filas de mercancía
+     (sobre todo las vacías), firmas y cláusulas, para que cada
+     copia siga siendo 1 página A4 en los tres modelos. */
+  var wrapLines=function(txt,cpl){
+    if(!txt)return 0;
+    return String(txt).split("\n").reduce(function(n,part){
+      return n+Math.max(1,Math.ceil(part.trim().length/cpl));},0);};
+  var partyLines=function(name,addr,nif){
+    return wrapLines(name,40)+wrapLines(addr,48)+(nif?1:0);};
+  var pressure=0;
+  pressure+=Math.max(0,Math.max(partyLines(d.shipperName,d.shipperAddress,d.shipperNif),
+    partyLines(d.consigneeName,d.consigneeAddress||d.destination,d.consigneeNif))-4)*11;
+  pressure+=Math.max(0,Math.max(wrapLines(d.instructions,50),
+    wrapLines(d.observations,50))-2)*11;
+  pressure+=Math.max(0,Math.max(wrapLines(d.origin,34),wrapLines(d.destination,34))-2)*10;
+  pressure+=Math.max(0,wrapLines(d.successiveCarriers,95)-1)*10;
+  pressure+=Math.max(0,Math.max(wrapLines(d.priceTerms,50),
+    wrapLines(d.otherCharges,50))-1)*10;
+  pressure+=Math.max(0,wrapLines(d.specialConditions,50)-1)*10;
+  pressure+=Math.max(0,wrapLines(d.attachedDocs,55)-1)*10;
+  pressure+=Math.max(0,wrapLines(d.carrierName,36)-1)*10;
+  pressure+=Math.max(0,wrapLines(d.driverName,55)-1)*10;
+  if(d.reference)pressure+=6;
+  if(!isCmr)pressure+=58;
+  if(d.sigSender)pressure+=5;
+  if(d.sigDriver)pressure+=5;
+  if(d.sigConsignee||(d.delivery&&d.delivery.signature))pressure+=5;
+  [d.freeLine1,d.freeLine2].forEach(function(x){
+    pressure+=Math.max(0,wrapLines(x,92)-1)*9;});
+  d.lines.slice(0,7).forEach(function(l){
+    var desc=[l.description,l.lot?"Lote "+l.lot:"",l.expiry?"Cad.":""].filter(Boolean).join(" · ");
+    pressure+=Math.max(0,wrapLines(desc,32)-1)*8;
+    pressure+=Math.max(0,wrapLines(l.marks,16)-1)*8;
+    pressure+=Math.max(0,wrapLines(l.packaging,16)-1)*8;});
+  if(model==="classic")pressure+=16;
+  if(model==="incodocs")pressure+=22;
+  if(model==="pro")pressure+=10;
+  if(pressure>0){
+    H.grow=Math.max(9,H.grow-pressure/7);
+    H.sig=Math.max(24,H.sig-pressure*0.12);
+    sigSpacer=Math.max(7,sigSpacer-pressure*0.12);
+    clauseFont=Math.max(5.2,clauseFont-pressure*0.004);
+    goodsFont=Math.max(6.8,goodsFont-pressure*0.003);
+    qrFit=Math.max(54,qrFit-pressure*0.3);
+  }
+  var padT=1.8,padB=2.2,rowMargin=2.5,freeH=18;
+  if(pressure>35){padT=1.1;padB=1.4;rowMargin=1.4;freeH=12;}
+  if(pressure>90){padT=0.7;padB=0.9;rowMargin=1;freeH=10;}
+  var decaFont=pressure>120?7.6:(pressure>70?8.2:9),decaFont2=pressure>120?7.2:(pressure>70?7.8:8.5);
+  var cellFont=pressure>120?8.2:(pressure>70?8.6:9.3),cellFont2=pressure>120?7.8:(pressure>70?8.2:8.8);
   function layout(th){
     return{hLineWidth:function(){return .7;},vLineWidth:function(){return .7;},
       hLineColor:function(){return th.line;},vLineColor:function(){return th.line;},
       paddingLeft:function(){return 4;},paddingRight:function(){return 4;},
-      paddingTop:function(){return 1.8;},paddingBottom:function(){return 2.2;}};
+      paddingTop:function(){return padT;},paddingBottom:function(){return padB;}};
   }
   function goodsLayout(th){
     /* Anchos en % para que la tabla entre en el A4 sin salirse por la
@@ -4046,12 +4100,12 @@ function pdfDocDefinition(d,onlyCopy,model){
     var stack=[{columns:[{text:String(num||""),bold:true,fontSize:7,color:th.label,width:"auto"},
       {text:title,fontSize:7,color:th.label,alignment:"right"}]}];
     if(!body.length&&!extra)stack.push({text:"—",fontSize:9.5,bold:true});
-    body.forEach(function(l,i){stack.push({text:String(l),fontSize:i===0?9.3:8.8,bold:i===0});});
+    body.forEach(function(l,i){stack.push({text:String(l),fontSize:i===0?cellFont:cellFont2,bold:i===0});});
     if(extra)stack.push(extra);
     return{stack:stack};
   }
   function rowTable(th,widths,cells,h){
-    return{table:{widths:widths,heights:h?[h]:undefined,body:[cells]},layout:layout(th),margin:[0,0,0,2.5]};
+    return{table:{widths:widths,heights:h?[h]:undefined,body:[cells]},layout:layout(th),margin:[0,0,0,rowMargin]};
   }
   function bar(copy,th){
     return th.bar?{canvas:[{type:"rect",x:0,y:0,w:559,h:1.6,color:copy.color}],margin:[0,0,0,0]}:{text:"",fontSize:1,margin:[0,0,0,0]};
@@ -4155,7 +4209,7 @@ function pdfDocDefinition(d,onlyCopy,model){
     gbody.push([{text:"EURP. CARGADOS: "+(d.palletsLoaded||0)+"      EURP. DEVUELTOS: "+(d.palletsReturned||0),
       bold:true,fontSize:9,lineHeight:1,colSpan:7},{},{},{},{},{},{}]);
     var gheights=[H.ghead];for(var gi=0;gi<7;gi++)gheights.push(H.grow);
-    gheights.push(H.tot);for(var gf=0;gf<freeCount;gf++)gheights.push(18);gheights.push(H.eurp);
+    gheights.push(H.tot);for(var gf=0;gf<freeCount;gf++)gheights.push(freeH);gheights.push(H.eurp);
     out.push({table:{widths:["18%","10%","14%","28%","10%","11%","9%"],heights:gheights,body:gbody},layout:goodsLayout(th),margin:[0,0,0,3]});
     if(d.lines.length>7)out.push({text:"Siguen "+(d.lines.length-7)+
       " línea(s) más en el ANEXO DE MERCANCÍA de esta copia.",bold:true,fontSize:8.5,margin:[0,0,0,4]});
@@ -4205,12 +4259,12 @@ function pdfDocDefinition(d,onlyCopy,model){
         {stack:[
           {text:"DATOS NORMATIVOS — Ley 9/2025 / DeCA",bold:true,fontSize:8.5,
            color:model==="incodocs"?"#4a3828":(model==="classic"?copy.color:"#555555")},
-          {text:"NIF cargador contractual: "+dash(d.shipperNif),fontSize:9},
-          {text:"NIF transportista: "+dash(d.carrierNif),fontSize:9.5},
-          {text:"Autorización especial: "+dash(d.specialAuth),fontSize:8.5},
-          {text:"Cambio de vehículo: "+dash(d.vehicleChange),fontSize:8.5},
+          {text:"NIF cargador contractual: "+dash(d.shipperNif),fontSize:decaFont},
+          {text:"NIF transportista: "+dash(d.carrierNif),fontSize:decaFont+0.5},
+          {text:"Autorización especial: "+dash(d.specialAuth),fontSize:decaFont2},
+          {text:"Cambio de vehículo: "+dash(d.vehicleChange),fontSize:decaFont2},
           {text:"Estado: "+STATUS[d.status]+(d.issuedAt?" · Emitido "+fmtDT(d.issuedAt):"")+
-           " · Referencia: "+qrPayload(d),fontSize:8.6},
+           " · Referencia: "+qrPayload(d),fontSize:decaFont2+0.1},
           {text:(decaCompliant(d)
              ?"El QR descarga este PDF sin credenciales (Supabase, bucket deca-pdfs). "
              :"Sin publicar en Supabase no es válido como documento de control. ")+
@@ -4221,7 +4275,7 @@ function pdfDocDefinition(d,onlyCopy,model){
     }
     out.push({table:{widths:["*"],heights:[H.clause],body:[[{stack:[
       {text:isCmr?"CLÁUSULAS DEL CONVENIO CMR":"CLÁUSULAS LEGALES (Ley 15/2009 y Orden FOM/2861/2012)",
-       bold:true,fontSize:8.5},
+       bold:true,fontSize:decaFont2},
       {text:clauses,fontSize:clauseFont,alignment:"justify",lineHeight:1.1,color:model==="incodocs"?"#5a4a38":"#333333"}],
       fillColor:th.clauseFill}]]},layout:layout(th),margin:[0,0,0,1]});
     out.push({columns:[
@@ -4279,7 +4333,7 @@ function pdfDocDefinition(d,onlyCopy,model){
   });
   var created=d.decaCreatedAt||d.issuedAt||d.createdAt||new Date().toISOString();
   var modified=d.decaModifiedAt||d.updatedAt||created;
-  return{pageSize:"A4",pageMargins:[18,10,18,8],content:content,
+  return{pageSize:"A4",pageMargins:pressure>90?[14,6,14,5]:[18,10,18,8],content:content,
     defaultStyle:{font:"Roboto",fontSize:8.5,lineHeight:1.08},
     info:{title:pdfFilename(d),author:c.name||"Carta de Porte Pro",
       subject:isCmr?"Carta de Porte Internacional CMR":"Documento electrónico de control administrativo (DeCA) "+(d.number||""),
