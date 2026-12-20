@@ -3741,7 +3741,7 @@ function persistDoc(d,issue){
       d.version=(existing.version||1)+1;
       histPush(d,"Documento modificado (versión "+d.version+")");
     }
-    if(!d.number)d.number=existing.number;
+    if(!d.number)d.number=existing.number||nextNumber(d); /* v1.10.6 enlace Trazalia */
     db.docs[db.docs.indexOf(existing)]=d;
   }
   d.updatedAt=new Date().toISOString();
@@ -3768,6 +3768,7 @@ function viewDetail(){
       "<td>"+(l.packages||"—")+"</td><td>"+esc(l.packaging||"—")+"</td><td>"+fmtKg(l.weightKg)+"</td></tr>";
   }).join("");
   var actions="";
+  if(d.trazaliaCargaNum)actions='<p class="dim small">Desde Trazalia, carga '+esc(d.trazaliaCargaNum)+'. Al emitirlo, la carga quedará marcada como expedida en Trazalia.</p>';
   if(d.status==="draft"&&can("issue"))
     actions='<button class="btn primary" data-act="issue-doc" data-id="'+d.id+'">'+icon("check")+(d.docType==="cmr"?" Emitir CMR":" Emitir DeCA")+"</button>";
   if(d.status==="draft"&&!can("issue"))
