@@ -2844,6 +2844,38 @@ function qrPayload(doc){
 function decaCompliant(doc){
   return !!(doc&&doc.docType!=="cmr"&&doc.decaUrl&&doc.status!=="draft");
 }
+/* Importados con el mismo número repetido: el registro DeCA (URL,
+   versiones, estado Emitido) vale para TODOS los documentos DeCA con
+   ese número, no solo para el primero. Repara también lo ya importado
+   con versiones anteriores, sin tocar los CMR. */
+function repairDecaDuplicates(){
+  var groups={},changed=0;
+  (db.docs||[]).forEach(function(d){
+    if(!d||d.docType==="cmr"||!d.number)return;
+    var k=String(d.number).trim().toUpperCase();
+    (groups[k]=groups[k]||[]).push(d);});
+  Object.keys(groups).forEach(function(k){
+    var list=groups[k];if(list.length<2)return;
+    var src=null;
+    list.forEach(function(d){if(d.decaUrl&&(!src||(+d.version||1)>(+src.version||1)))src=d;});
+    if(!src)return;
+    list.forEach(function(d){
+      if(d===src)return;
+      var before=d.decaUrl+"|"+d.status+"|"+(d.decaVersions||[]).length;
+      if(!d.decaUrl)d.decaUrl=src.decaUrl;
+      if(!d.decaPath)d.decaPath=src.decaPath||"";
+      if(!d.decaCreatedAt)d.decaCreatedAt=src.decaCreatedAt||null;
+      if(!d.decaModifiedAt)d.decaModifiedAt=src.decaModifiedAt||null;
+      var urls={};(d.decaVersions||[]).forEach(function(v){if(v&&v.url)urls[v.url]=true;});
+      d.decaVersions=d.decaVersions||[];
+      (src.decaVersions||[]).forEach(function(v){if(v&&v.url&&!urls[v.url])d.decaVersions.push(clone(v));});
+      d.version=Math.max(+d.version||1,+src.version||1);
+      if(!d.issuedAt)d.issuedAt=src.issuedAt||null;
+      if(d.status==="draft")d.status="issued";
+      if(before!==d.decaUrl+"|"+d.status+"|"+d.decaVersions.length)changed++;
+    });});
+  return changed;
+}
 
 /* ---------- estado ---------- */
 var LS_KEY="carta-de-porte-pro-archivo-v1";
@@ -2895,7 +2927,7 @@ function modelSelectorHtml(d,act){
    '<p class="dim small">Elegido: <b>Modelo '+modelName(cur)+'</b>. Se aplica a Abrir PDF, Descargar, Imprimir y Enviar al conductor.</p></div>';
 }
 var ui={view:"documento",docId:null,editing:null,sheetModel:validModel(db.config&&db.config.defaultModel),sheetCopy:0,exitConfirm:false,formBackConfirm:false,navStack:[],suppressPush:false,formInitial:null,
-  driverDocId:null,qrFull:false,qrDocId:null,filter:"all",search:"",importOrders:null,
+  driverDocId:null,qrFull:false,qrDocId:null,filter:"all",typeFilter:"all",search:"",importOrders:null,
   confirm:null,toast:"",logoData:null,sealData:null,incidentFor:null,deliverFor:null,
   agendaTab:"consignatarios",agendaEdit:null,signed:false,histPeriod:"todos",histGroup:"ninguno",
   nameFor:null,nameForDoc:null,renameFor:null,locked:true,sessionUserId:null,userEdit:null,sigDirty:{}};
@@ -3465,6 +3497,8 @@ function viewDocs(){
   var periods=[["todos","Todos"],["mes","Este mes"],["semana","Esta semana"]];
   var q=ui.search.toLowerCase();
   var list=visibleDocs().filter(function(d){
+    if(ui.typeFilter==="deca"&&d.docType==="cmr")return false;
+    if(ui.typeFilter==="cmr"&&d.docType!=="cmr")return false;
     if(ui.filter!=="all"&&d.status!==ui.filter)return false;
     if(ui.histPeriod==="mes"&&(d.loadDate||"").indexOf(month)!==0)return false;
     if(ui.histPeriod==="semana"&&(!d.loadDate||d.loadDate<weekStr))return false;
@@ -3493,6 +3527,8 @@ function viewDocs(){
    '<label class="f">Buscar<input id="docSearch" type="search" placeholder="Número, cliente, destino, matrícula…" value="'+esc(ui.search)+'"></label>'+
    '<div class="chips">'+periods.map(function(f){
      return '<button class="chip '+(ui.histPeriod===f[0]?"on":"")+'" data-act="hist-period" data-v="'+f[0]+'">'+f[1]+"</button>";}).join("")+"</div>"+
+   '<div class="chips">'+[["all","Todos los tipos"],["deca","DeCA"],["cmr","CMR"]].map(function(f){
+     return '<button class="chip '+(ui.typeFilter===f[0]?"on":"")+'" data-act="type-filter" data-v="'+f[0]+'">'+f[1]+"</button>";}).join("")+"</div>"+
    '<div class="chips">'+filters.map(function(f){
      return '<button class="chip '+(ui.filter===f[0]?"on":"")+'" data-act="filter" data-v="'+f[0]+'">'+f[1]+"</button>";}).join("")+"</div>"+
    '<label class="f">Agrupar<select id="histGroup" class="sel">'+
@@ -3733,7 +3769,7 @@ function viewDetail(){
   }).join("");
   var actions="";
   if(d.status==="draft"&&can("issue"))
-    actions='<button class="btn primary" data-act="issue-doc" data-id="'+d.id+'">'+icon("check")+" Emitir</button>";
+    actions='<button class="btn primary" data-act="issue-doc" data-id="'+d.id+'">'+icon("check")+(d.docType==="cmr"?" Emitir CMR":" Emitir DeCA")+"</button>";
   if(d.status==="draft"&&!can("issue"))
     actions='<p class="dim small">Borrador listo. Tu rol no puede emitir: lo emite oficina o el administrador.</p>';
   if(d.status==="issued"&&can("status"))
@@ -3748,19 +3784,18 @@ function viewDetail(){
    (d.incident&&d.status==="incident"?'<div class="notice err">'+icon("alert")+"<span><b>Incidencia:</b> "+esc(d.incident.text)+" · "+fmtDT(d.incident.at)+"</span></div>":"")+
    '<div class="card"><h2>Generar documento</h2>'+(can("edit")?modelSelectorHtml(d,"sheet-model"):"")+
    archiveInfoHtml(d)+
-   '<div class="row" style="align-items:flex-start">'+
+   (d.docType==="cmr"?"":('<div class="row" style="align-items:flex-start">'+
    '<div class="qrbox" style="flex:none">'+qrSvg(qrPayload(d),132)+"</div>"+
-   '<div style="flex:1;min-width:200px"><b>'+(decaCompliant(d)?"QR DeCA · descarga pública del PDF":(d.docType==="cmr"?"QR de referencia":"QR DeCA pendiente de publicar"))+'</b>'+
+   '<div style="flex:1;min-width:200px"><b>'+(decaCompliant(d)?"QR DeCA · descarga pública del PDF":"QR DeCA pendiente de publicar")+'</b>'+
    '<p class="dim small urlwrap">'+esc(qrPayload(d))+'</p>'+
    '<p class="dim small">'+(decaCompliant(d)
      ?"El QR descarga este PDF desde Supabase sin usuario ni contraseña. Enlace activo durante el servicio; archivo conservado al menos un año."
-     :(d.docType==="cmr"?"Referencia interna del documento CMR. No es eCMR interoperable ni firma AdES."
-       :"Al emitir se publicará en Supabase y el QR llevará su enlace. Sin publicar no es válido como documento de control."))
-   +' La firma en pantalla no es firma electrónica avanzada (AdES).</p></div></div>'+
+     :"Al emitir se publicará en Supabase y el QR llevará su enlace. Sin publicar no es válido como documento de control.")
+   +' La firma en pantalla no es firma electrónica avanzada (AdES).</p></div></div>'))+
    '<button class="btn primary big" data-act="pdf-open" data-id="'+d.id+'">'+icon("file")+" Abrir PDF</button>"+
    '<div class="grid2 keep">'+
    '<button class="btn" data-act="view-sheet" data-id="'+d.id+'">'+icon("file")+" Ver "+(d.docType==="cmr"?"CMR":"DeCA")+"</button>"+
-   '<button class="btn" data-act="show-qr" data-id="'+d.id+'">Mostrar QR</button>'+
+   (d.docType==="cmr"?"":'<button class="btn" data-act="show-qr" data-id="'+d.id+'">Mostrar QR</button>')+
    (can("share")?'<button class="btn" data-act="share-doc" data-id="'+d.id+'">'+icon("upload")+" Enviar al conductor</button>":"")+
    '<button class="btn" data-act="pdf-download" data-id="'+d.id+'">'+icon("download")+" Descargar PDF</button>"+
    '<button class="btn" data-act="print-all" data-id="'+d.id+'">'+icon("printer")+" Imprimir</button></div>"+
@@ -4720,7 +4755,7 @@ function viewDriver(){
   var dd=driverDocs(),tr=curRole()==="transportista";
   return '<div class="hero">'+brandHtml()+'<h1>'+(tr?"Mis documentos":"Conductor")+"</h1>"+'<span class="rolebadge">'+icon("truck")+" "+esc(roleLabel(curRole()))+"</span></div>"+
    '<p class="dim">'+(tr?"Solo los documentos donde eres el transportista. Puedes descargar tu copia y firmar la entrega.":
-     "Mis transportes. Toca uno para ver su ficha y su QR en grande. Botones grandes, sin formularios.")+"</p>"+
+     "Mis transportes. Toca uno para ver su ficha. En los DeCA verás su QR en grande. Botones grandes, sin formularios.")+"</p>"+
    '<div class="card"><h2>Transportes de hoy</h2>'+
    (dd.hoy.length?dd.hoy.map(driverItem).join("")
      :'<p class="dim">Hoy no hay documentos emitidos para ti.</p>')+"</div>"+
@@ -4746,16 +4781,16 @@ function viewDriverDoc(){
    "<dt>Matrícula</dt><dd><b>"+esc(d.tractorPlate||"—")+(d.trailerPlate?" / "+esc(d.trailerPlate):"")+"</b></dd>"+
    "<dt>Carga</dt><dd>"+fmtDate(d.loadDate)+(d.deliveryDate?" · Entrega prevista "+fmtDate(d.deliveryDate):"")+"</dd>"+
    "</dl></div>"+
-   '<div class="qrbox"><button data-act="qr-full" aria-label="Ver QR a pantalla completa" style="width:min(72vw,340px)">'+
+   (d.docType==="cmr"?"":('<div class="qrbox"><button data-act="qr-full" aria-label="Ver QR a pantalla completa" style="width:min(72vw,340px)">'+
    qrSvg(qrPayload(d))+"</button></div>"+
    '<p class="dim small" style="text-align:center">Muéstraselo al agente. Toca el QR para verlo a pantalla completa.<br>'+
    (decaCompliant(d)?"El QR descarga el DeCA sin credenciales."
-     :(d.docType==="cmr"?"QR de referencia del CMR.":"DeCA sin publicar: no válido como documento de control."))
-   +"</p>"+(can("edit")?modelSelectorHtml(d,"sheet-model"):"")+
+     :"DeCA sin publicar: no válido como documento de control.")
+   +"</p>"))+(can("edit")?modelSelectorHtml(d,"sheet-model"):"")+
    '<button class="btn primary big" data-act="pdf-open" data-id="'+d.id+'">'+icon("file")+" Abrir PDF</button>"+
    '<div class="grid2 keep">'+
    '<button class="btn big" data-act="view-sheet-driver" data-id="'+d.id+'">'+icon("file")+" Ver "+(d.docType==="cmr"?"CMR":"DeCA")+"</button>"+
-   '<button class="btn big" data-act="show-qr" data-id="'+d.id+'">Mostrar QR</button></div>'+
+   (d.docType==="cmr"?"":'<button class="btn big" data-act="show-qr" data-id="'+d.id+'">Mostrar QR</button>')+'</div>'+
    (d.status==="issued"&&can("status")
      ?'<button class="btn primary big" data-act="status-driver" data-v="in_transit" data-id="'+d.id+'">'+icon("truck")+" Salir / En ruta</button>":"")+
    '<button class="btn big" data-act="pdf-download" data-id="'+d.id+'">'+icon("download")+" Descargar mi copia</button>"+
@@ -4766,7 +4801,7 @@ function viewDriverDoc(){
    (d.delivery?'<div class="notice ok">'+icon("check")+"<span>Entregado a <b>"+esc(d.delivery.name)+"</b> · "+fmtDT(d.delivery.at)+"</span></div>":"");
 }
 function viewQrFull(){
-  var d=docById(ui.qrDocId||ui.driverDocId);if(!d||!canViewDoc(d))return "";
+  var d=docById(ui.qrDocId||ui.driverDocId);if(!d||d.docType==="cmr"||!canViewDoc(d))return "";
   return '<button class="qrfull" data-act="qr-close" aria-label="Cerrar QR a pantalla completa">'+
    '<span style="width:min(92vw,92vh,560px);display:block">'+qrSvg(qrPayload(d))+"</span>"+
    "<b>"+esc(d.number)+" · "+STATUS[d.status]+"</b>"+
@@ -5281,6 +5316,7 @@ function handleAction(act,el){
     case "go-templates":ui.view="plantillas";render();break;
     case "open-doc":ui.docId=id;ui.view="detail";render();window.scrollTo(0,0);break;
     case "filter":ui.filter=v;render();break;
+    case "type-filter":ui.typeFilter=v;render();break;
     case "doc-type":readForm();ui.editing.docType=v;render();break;
     case "line-add":readForm();ui.editing.lines.push(blankLine());render();break;
     case "line-del":readForm();ui.editing.lines.splice(+el.getAttribute("data-i"),1);
@@ -5575,10 +5611,11 @@ function legacyPlan(parsed,cur){
   var plan={docs:[],contacts:[],drivers:[],templates:[],decaMerged:0,decaNew:0,
     skipDocs:0,skipContacts:0,skipDrivers:0,skipTemplates:0,skipDecas:0,decaUpdates:[]};
   var seenLegacy={},seenNumDate={},byNumber={};
+  function addByNumber(d){if(!d.number||d.docType==="cmr")return;var k=d.number.trim().toUpperCase();(byNumber[k]=byNumber[k]||[]).push(d);}
   (cur.docs||[]).forEach(function(d){
     if(d.legacyId)seenLegacy[d.legacyId]=true;
     if(d.number)seenNumDate[d.number.trim().toUpperCase()+"|"+(d.docDate||"")]=true;
-    if(d.number&&!byNumber[d.number.trim().toUpperCase()])byNumber[d.number.trim().toUpperCase()]=d;
+    addByNumber(d);
   });
   (Array.isArray(parsed.docs)?parsed.docs:[]).forEach(function(o){
     if(!o||typeof o!=="object"){plan.skipDocs++;return;}
@@ -5592,7 +5629,7 @@ function legacyPlan(parsed,cur){
     var d=legacyDoc(o);
     plan.docs.push(d);
     if(lid)seenLegacy[lid]=true;
-    if(d.number&&!byNumber[d.number.trim().toUpperCase()])byNumber[d.number.trim().toUpperCase()]=d;
+    addByNumber(d);
   });
   /* decas: versiones emitidas; se agrupan por número */
   var decaGroups={};
@@ -5604,36 +5641,43 @@ function legacyPlan(parsed,cur){
   Object.keys(decaGroups).forEach(function(k){
     var versions=decaGroups[k].slice().sort(function(a,b){return (+a.version||0)-(+b.version||0);});
     var last=versions[versions.length-1];
-    var target=byNumber[k];
-    var isNew=false;
-    if(target&&plan.docs.indexOf(target)<0)target=clone(target); /* no tocar el doc actual hasta confirmar */
-    if(!target){
-      target=blankDoc("deca");target.number=legacyStr(last.docNum);
-      target.docDate=legacyDate(last.fechaCreacion||last.emitido,target.docDate);
-      target.legacyId="deca:"+k;isNew=true;
+    var targets=(byNumber[k]||[]).slice();
+    if(!targets.length){
+      var nt=blankDoc("deca");nt.number=legacyStr(last.docNum);
+      nt.docDate=legacyDate(last.fechaCreacion||last.emitido,nt.docDate);
+      nt.legacyId="deca:"+k;targets=[nt];plan.decaNew++;
+      plan.docs.push(normalizeDoc(nt));addByNumber(nt);
     }
-    var existingUrls={};
-    (target.decaVersions||[]).forEach(function(v){if(v&&v.url)existingUrls[v.url]=true;});
-    var added=0;
-    versions.forEach(function(x){
-      if(x.url&&existingUrls[x.url]){plan.skipDecas++;return;}
-      target.decaVersions=target.decaVersions||[];
-      target.decaVersions.push({version:+x.version||1,url:legacyStr(x.url),
-        path:legacyStr(x.fname),savedAt:x.fechaModificacion||x.fechaCreacion||x.emitido||null,
-        legacyUuid:legacyStr(x.uuid)});
-      added++;
+    var updated=0;
+    targets.forEach(function(orig){
+      var target=orig,isPlan=plan.docs.indexOf(orig)>=0;
+      if(!isPlan)target=clone(orig); /* no tocar el doc actual hasta confirmar */
+      var existingUrls={};
+      (target.decaVersions||[]).forEach(function(v){if(v&&v.url)existingUrls[v.url]=true;});
+      var added=0;
+      versions.forEach(function(x){
+        if(x.url&&existingUrls[x.url])return;
+        target.decaVersions=target.decaVersions||[];
+        target.decaVersions.push({version:+x.version||1,url:legacyStr(x.url),
+          path:legacyStr(x.fname),savedAt:x.fechaModificacion||x.fechaCreacion||x.emitido||null,
+          legacyUuid:legacyStr(x.uuid)});
+        added++;
+      });
+      var wasDraft=target.status==="draft",hadUrl=!!target.decaUrl;
+      target.decaUrl=legacyStr(last.url)||target.decaUrl;
+      target.decaPath=legacyStr(last.fname)||target.decaPath;
+      target.decaCreatedAt=last.fechaCreacion||target.decaCreatedAt;
+      target.decaModifiedAt=last.fechaModificacion||last.fechaCreacion||target.decaModifiedAt;
+      target.version=Math.max(+target.version||1,+last.version||1);
+      target.issuedAt=target.issuedAt||last.emitido||last.fechaCreacion||null;
+      if(target.status==="draft")target.status="issued";
+      if(added||wasDraft||!hadUrl){
+        target.updatedAt=new Date().toISOString();updated++;
+        if(!isPlan)plan.decaUpdates.push(target);
+      }
     });
-    if(!added&&!isNew)return;
-    target.decaUrl=legacyStr(last.url)||target.decaUrl;
-    target.decaPath=legacyStr(last.fname)||target.decaPath;
-    target.decaCreatedAt=last.fechaCreacion||target.decaCreatedAt;
-    target.decaModifiedAt=last.fechaModificacion||last.fechaCreacion||target.decaModifiedAt;
-    target.version=Math.max(+target.version||1,+last.version||1);
-    target.issuedAt=target.issuedAt||last.emitido||last.fechaCreacion||null;
-    if(target.status==="draft")target.status="issued";
-    target.updatedAt=new Date().toISOString();
-    if(isNew){plan.docs.push(normalizeDoc(target));byNumber[k]=target;plan.decaNew++;}
-    else{plan.decaMerged++;plan.decaUpdates.push(target);}
+    if(updated)plan.decaMerged+=updated;
+    else plan.skipDecas+=versions.length;
   });
   var seenContact={},seenDriver={};
   (cur.contacts||[]).forEach(function(c){seenContact[(c.type||"")+"|"+normName(c.name)]=true;});
@@ -6508,6 +6552,7 @@ function syncInit(){
 
 function bindCommon(){/* delegación global: ver init */}
 function init(){
+  if(repairDecaDuplicates()){try{save();}catch(e){}}
   document.addEventListener("click",function(e){
     var el=e.target.closest("[data-act]");
     if(el)handleAction(el.getAttribute("data-act"),el);
