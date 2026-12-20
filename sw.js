@@ -1,5 +1,5 @@
 /* Carta de Porte Pro - service worker: solo la app, nunca Supabase ni PDF */
-var CACHE = 'carta-porte-pro-v1.10.1';
+var CACHE = 'carta-porte-pro-v1.10.7';
 var SHELL = ['./', './index.html', './manifest.webmanifest',
   './icons/apple-touch-icon.png', './icons/icon-192.png',
   './icons/icon-512.png', './icons/icon-maskable-512.png'];
