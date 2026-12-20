@@ -252,6 +252,28 @@ nav.bottom button.on svg{background:#dff2ee;border-radius:999px;padding:3px 12px
 .brandhero .brandtext b{font-size:1.05rem}
 .brandhero .brandtext span{font-size:.78rem}
 @media(min-width:900px){.summary{margin:-1.9rem 1.2rem 0}.hero{padding:1.6rem 1.6rem 2.8rem}}
+/* ===== Escritorio (v1.10.4): aprovechar pantallas anchas ===== */
+@media(min-width:1024px){
+ main{max-width:1280px;padding:1.6rem 2rem 6.5rem;display:grid;grid-template-columns:1fr 1fr;align-items:start}
+ main>*{min-width:0}
+ main>.hero,main>.summary,main>.quick,main>.secthead,main>.chips,main>.notice,
+ main>.card,main>form,main>.grouphead,main>.empty,main>.modelpick{grid-column:1/-1}
+ .lockwrap{max-width:580px;padding-top:3rem}
+ header.top{padding-left:2rem;padding-right:2rem}
+ .hero h1{font-size:2.1rem}
+ .quick{grid-template-columns:repeat(4,1fr)}
+ .qcard{min-height:150px}
+ .card{padding:1.35rem}
+ .grid2{gap:1rem}
+ nav.bottom{left:50%;right:auto;transform:translateX(-50%);width:min(820px,94vw);
+  bottom:14px;border-radius:20px;padding:6px;box-shadow:0 12px 34px rgba(8,45,52,.22)}
+ nav.bottom button{flex-direction:row;min-height:52px;font-size:.88rem;gap:7px;border-radius:14px}
+ nav.bottom button.on{background:#dff2ee}
+ nav.bottom button.on svg{background:transparent;padding:0;width:23px;height:23px}
+ .toast{bottom:96px}
+}
+@media(min-width:1024px) and (prefers-color-scheme:dark){nav.bottom button.on{background:#173a35}}
+
 
 </style>
 <style id="sheetCss">
@@ -2981,6 +3003,11 @@ var PERMS={
   auditor:["export","archive"]
 };
 function usersList(){return Array.isArray(db.users)?db.users:[];}
+/* v1.10.4: usuarios con PIN en este aparato. El usuario espejo de
+   sincronización (cloud) no tiene PIN local: si es el único que hay
+   (entró por sincronización sin crear usuario local), la pantalla de
+   entrada quedaba con el desplegable vacío y sin salida. */
+function localUsers(){return usersList().filter(function(u){return u&&!u.cloud&&u.active!==false;});}
 function userById(id){return usersList().filter(function(u){return u.id===id;})[0]||null;}
 function currentUser(){return ui.sessionUserId?userById(ui.sessionUserId):null;}
 function curRole(){var u=currentUser();return u?u.role:"";}
@@ -3070,7 +3097,7 @@ function viewLogin(){
    '<p class="dim">'+esc(db.company?db.company.name:"")+' · Elige tu usuario y escribe tu PIN.</p></div>'+
    '<form id="lockForm" class="card"><h2>Entrar</h2>'+
    '<label class="f">Usuario<select name="userId" class="sel">'+
-   act.map(function(u){return '<option value="'+u.id+'">'+esc(u.name)+" · "+esc(roleLabel(u.role))+"</option>";}).join("")+
+   act.map(function(u,i){return '<option value="'+u.id+'"'+(i===0?' selected':'')+'>'+esc(u.name)+" · "+esc(roleLabel(u.role))+"</option>";}).join("")+
    "</select></label>"+
    '<label class="f">PIN / contraseña<input type="password" name="pass" autocomplete="current-password" inputmode="numeric"></label>'+
    '<div id="lockErrors"></div>'+
@@ -3079,9 +3106,10 @@ function viewLogin(){
    "</form>"+syncLoginCardHtml()+"</div>";
 }
 function viewSetupAdmin(){
-  var legacy=db.auth&&db.auth.user?db.auth.user:"";
+  var cloud=usersList().filter(function(u){return u&&u.cloud;})[0];
+  var legacy=(db.auth&&db.auth.user)||(db.sync&&db.sync.nombre)||(cloud?cloud.name:"")||"";
   return '<main style="padding-top:1.4rem"><div class="hero brandhero">'+brandHtml()+'<h1>Carta de Porte Pro</h1>'+
-   '<p class="dim">Nueva versión con usuarios y roles. Tus datos se conservan tal cual.</p></div>'+
+   ''+'<p class="dim">'+esc(db.company?db.company.name:"")+' · Crea tu usuario en este aparato para entrar. Tus datos se conservan tal cual.</p></div>'+
    '<form id="adminSetupForm" class="card"><h2>Crea el usuario administrador</h2>'+
    '<p class="dim small">Se conservan tu empresa, '+db.docs.length+' documento(s), agenda, plantillas y numeración. Solo falta crear el primer usuario, que será <b>administrador de la empresa</b> y podrá dar de alta a los demás con su rol.</p>'+
    '<div class="grid2">'+
@@ -3091,7 +3119,7 @@ function viewSetupAdmin(){
    "</div><div id=\"setupErrors\"></div>"+
    '<button class="btn primary big" type="submit">Crear administrador y entrar</button>'+
    '<p class="dim small">El PIN se guarda con hash en este aparato, nunca en claro ni en un servidor.</p>'+
-   "</form></main>";
+   "</form>"+syncLoginCardHtml()+"</main>";
 }
 function roleOptions(sel){
   return ROLES.map(function(r){
@@ -3276,7 +3304,7 @@ function render(){
   var app=$("#app");
   if(!db.company){app.innerHTML=viewCreateCompany()+(ui.exitConfirm?viewExitConfirm():"")+(ui.toast?'<div class="toast">'+esc(ui.toast)+"</div>":"");
     return;}
-  if(!usersList().length){app.innerHTML=viewSetupAdmin()+(ui.exitConfirm?viewExitConfirm():"")+(ui.toast?'<div class="toast">'+esc(ui.toast)+"</div>":"");
+  if(!localUsers().length){app.innerHTML=viewSetupAdmin()+(ui.exitConfirm?viewExitConfirm():"")+(ui.toast?'<div class="toast">'+esc(ui.toast)+"</div>":"");
     return;}
   if(!currentUser()){app.innerHTML=viewLogin()+
     (ui.exitConfirm?viewExitConfirm():"")+
@@ -6695,7 +6723,7 @@ function init(){
       if(!an||ap.length<4){toast("Escribe tu nombre y un PIN de al menos 4 caracteres.");return;}
       if(ap!==ap2){toast("Los PIN no coinciden.");return;}
       makeUser(an,"admin",ap,"","",true).then(function(u){
-        db.users=[u];db.lockMinutes=(db.auth&&db.auth.lockMinutes)||db.lockMinutes||0;
+        db.users=usersList().filter(function(x){return x&&x.cloud;}).concat([u]);db.lockMinutes=(db.auth&&db.auth.lockMinutes)||db.lockMinutes||0;
         db.auth=null;save();
         ui.sessionUserId=u.id;ui.locked=false;ui.view="documento";
         toast("Administrador creado. Tus datos se han conservado.");render();});
